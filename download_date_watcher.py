@@ -20,6 +20,7 @@ import sys
 import time
 import shutil
 import logging
+import subprocess
 import threading
 from datetime import date, datetime
 from logging.handlers import RotatingFileHandler
@@ -146,6 +147,29 @@ def unique_destination(dest):
         counter += 1
 
 
+def date_added(path):
+    """The local date macOS recorded as this item's Date Added, or None."""
+    try:
+        out = subprocess.run(
+            ["mdls", "-raw", "-name", "kMDItemDateAdded", str(path)],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    if not out or out == "(null)":
+        return None
+    try:
+        added = datetime.strptime(out, "%Y-%m-%d %H:%M:%S %z")
+    except ValueError:
+        return None
+    return added.astimezone().date()
+
+
+def item_date(path):
+    """Date Added if macOS recorded it, otherwise the modification date."""
+    return date_added(path) or datetime.fromtimestamp(os.lstat(path).st_mtime).date()
+
+
 class DownloadDateHandler(FileSystemEventHandler):
     """Files every new entry that appears in the Downloads root.
 
@@ -163,18 +187,21 @@ class DownloadDateHandler(FileSystemEventHandler):
         self.root = Path(os.path.abspath(download_dir))
         self._known = set()
         self._lock = threading.Lock()
-        self.scan(initial=True)
+        # Everything already loose in the root at startup. main() files these
+        # by their Date Added, so items left behind by an outage still get sorted.
+        self.startup_items = self.scan()
 
     def on_any_event(self, event):
-        self.scan()
+        self.file_fresh(self.scan())
 
-    def scan(self, initial=False):
+    def scan(self):
+        """Return the wanted entries that appeared since the last scan."""
         with self._lock:
             try:
                 entries = list(os.scandir(self.root))
             except OSError as e:
                 log.warning("could not list %s: %s", self.root, e)
-                return
+                return []
 
             settled = set()
             fresh = []
@@ -191,19 +218,20 @@ class DownloadDateHandler(FileSystemEventHandler):
                 if ino not in self._known:
                     fresh.append(Path(entry.path))
             self._known = settled
+        return [path for path in fresh if is_wanted(path)]
 
-        if initial:
-            return
-        for path in fresh:
-            if is_wanted(path):
-                threading.Thread(target=self._process, args=(path,), daemon=True).start()
+    def file_fresh(self, paths, day=None):
+        """File each path in its own thread. `day` None means today."""
+        for path in paths:
+            threading.Thread(target=self._file, args=(path, day), daemon=True).start()
 
-    def _process(self, path):
+    def _file(self, path, day):
         try:
             wait_until_stable(path)
             if not os.path.lexists(path):
                 return  # moved or removed while we were waiting
-            target_dir = self.root / date.today().strftime(DATE_FORMAT)
+            folder = (day or date.today()).strftime(DATE_FORMAT)
+            target_dir = self.root / folder
             target_dir.mkdir(exist_ok=True)
             dest = unique_destination(target_dir / path.name)
             shutil.move(str(path), str(dest))
@@ -233,6 +261,13 @@ def main():
 
     observer.start()
 
+    for handler in handlers:
+        loose = handler.startup_items
+        if loose:
+            log.info("sorting %d item(s) already in %s", len(loose), handler.root)
+        for path in loose:
+            handler.file_fresh([path], day=item_date(path))
+
     try:
         ticks = 0
         while True:
@@ -240,7 +275,7 @@ def main():
             ticks += 1
             if ticks % POLL_SECONDS == 0:
                 for handler in handlers:
-                    handler.scan()  # backstop in case the observer misses an event
+                    handler.file_fresh(handler.scan())  # backstop in case the observer misses an event
     except KeyboardInterrupt:
         pass
     finally:

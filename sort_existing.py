@@ -15,37 +15,16 @@ Usage:
 import os
 import sys
 import shutil
-import subprocess
-from datetime import datetime, timezone
 from pathlib import Path
 
-from download_date_watcher import DATE_FORMAT, DEFAULT_DOWNLOAD_DIR, is_date_folder_name, is_temp_or_hidden, unique_destination
-
-
-def date_added(path):
-    """The local date the item was added to Downloads, or None if macOS has no record."""
-    try:
-        out = subprocess.run(
-            ["mdls", "-raw", "-name", "kMDItemDateAdded", str(path)],
-            capture_output=True, text=True, check=True,
-        ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return None
-    if not out or out == "(null)":
-        return None
-    try:
-        added = datetime.strptime(out, "%Y-%m-%d %H:%M:%S %z")
-    except ValueError:
-        return None
-    return added.astimezone().date()
-
-
-def item_date(path):
-    """Date Added if macOS recorded it, otherwise the modification date."""
-    added = date_added(path)
-    if added:
-        return added
-    return datetime.fromtimestamp(os.lstat(path).st_mtime).date()
+from download_date_watcher import (
+    DATE_FORMAT,
+    DEFAULT_DOWNLOAD_DIR,
+    is_date_folder_name,
+    is_temp_or_hidden,
+    item_date,
+    unique_destination,
+)
 
 
 def main():

@@ -97,8 +97,10 @@ Files that were already moved stay where they are. The log files in
 
 ## Notes
 
-- Only items that arrive after the watcher starts are moved. Existing loose
-  files in the root are not swept.
+- When the watcher starts, it sorts any loose items already in the root, using
+  each item's Date Added. This catches anything left behind while it wasn't
+  running or couldn't read the folder. Items that arrive while it runs go into
+  today's folder.
 - Renaming an item that is already in the root does not move it. A browser
   finishing a download is the exception, because it renames the temp file to
   its final name.
