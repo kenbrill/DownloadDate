@@ -47,6 +47,9 @@ MAX_STABLE_CHECKS = 150  # give up waiting after about 5 minutes and move anyway
 
 POLL_SECONDS = 30  # rescan the root this often, in case an event is missed
 
+# Spoken with the macOS `say` command after a new item is moved. Set to "" for silence.
+ANNOUNCEMENT = "Download processed"
+
 LOGFILE_PATH = os.path.expanduser("~/Library/Logs/download_date_watcher.log")
 LOGFILE_MAX_BYTES = 1 * 1024 * 1024  # roll over at 1 MiB
 LOGFILE_BACKUP_COUNT = 5  # keep 5 rolled files, so at most ~6 MiB of history
@@ -54,6 +57,8 @@ LOGFILE_BACKUP_COUNT = 5  # keep 5 rolled files, so at most ~6 MiB of history
 LOG_FORMAT = logging.Formatter("%(asctime)s  %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
 
 log = logging.getLogger(__name__)
+
+_speech_lock = threading.Lock()  # so simultaneous moves don't talk over each other
 
 
 def configure_logging(log_path=LOGFILE_PATH):
@@ -170,6 +175,17 @@ def item_date(path):
     return date_added(path) or datetime.fromtimestamp(os.lstat(path).st_mtime).date()
 
 
+def announce():
+    """Speak ANNOUNCEMENT. A failure here is logged and otherwise ignored."""
+    if not ANNOUNCEMENT:
+        return
+    with _speech_lock:
+        try:
+            subprocess.run(["say", ANNOUNCEMENT], check=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as e:
+            log.warning("could not announce: %s", e)
+
+
 class DownloadDateHandler(FileSystemEventHandler):
     """Files every new entry that appears in the Downloads root.
 
@@ -236,6 +252,8 @@ class DownloadDateHandler(FileSystemEventHandler):
             dest = unique_destination(target_dir / path.name)
             shutil.move(str(path), str(dest))
             log.info("moved    %s -> %s", path, dest)
+            if day is None:  # a live arrival; the startup sweep stays quiet
+                announce()
         except OSError as e:
             log.warning("could not move %s: %s", path, e)
 
