@@ -22,6 +22,8 @@ folder.
 - An item is moved only after its size stops changing, so a download or unzip
   still in progress is not split from its own folder.
 - Hidden files such as `.DS_Store` are left alone.
+- After a new item is moved, the Mac says "Download processed". Items sorted by
+  the startup sweep are not announced.
 - If a file with the same name is already in the day's folder, the new one is
   saved as `name (1).ext`, `name (2).ext`, and so on. Nothing is overwritten.
 
@@ -71,6 +73,7 @@ Edit the constants at the top of `download_date_watcher.py`:
 | `TEMP_SUFFIXES` | `.crdownload`, `.download`, `.part`, `.partial`, `.tmp` | Partial-download names that are skipped |
 | `STABLE_INTERVAL` / `STABLE_CHECKS` | `2` s / `2` | How long an item must hold still before it is moved |
 | `MAX_STABLE_CHECKS` | `150` | Stops waiting after about 5 minutes and moves the item anyway |
+| `ANNOUNCEMENT` | `Download processed` | Spoken with `say` after a move. `""` turns it off |
 | `LOGFILE_PATH` | `~/Library/Logs/download_date_watcher.log` | Where events are logged |
 
 ## Logs
@@ -97,8 +100,10 @@ Files that were already moved stay where they are. The log files in
 
 ## Notes
 
-- Only items that arrive after the watcher starts are moved. Existing loose
-  files in the root are not swept.
+- When the watcher starts, it sorts any loose items already in the root, using
+  each item's Date Added. This catches anything left behind while it wasn't
+  running or couldn't read the folder. Items that arrive while it runs go into
+  today's folder.
 - Renaming an item that is already in the root does not move it. A browser
   finishing a download is the exception, because it renames the temp file to
   its final name.
