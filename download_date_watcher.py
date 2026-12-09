@@ -34,10 +34,15 @@ DEFAULT_DOWNLOAD_DIR = os.path.expanduser("~/Downloads")
 # form sorts chronologically in Finder.
 DATE_FORMAT = "%Y-%m-%d %a"
 
-# Browsers write partial downloads under these suffixes and rename them when
-# finished. Moving one mid-download would break the download, so they are
-# skipped until they are renamed to their final name.
-TEMP_SUFFIXES = (".crdownload", ".download", ".part", ".partial", ".tmp")
+# Browsers and download tools write partial downloads under these suffixes and
+# rename them when finished. Moving one mid-download would break the download,
+# so they are skipped until they are renamed to their final name. Firefox also
+# leaves an empty placeholder under the final name while the data goes into
+# the .part file, so a name with a partial copy beside it is skipped too.
+TEMP_SUFFIXES = (
+    ".crdownload", ".download", ".part", ".partial", ".tmp", ".temp",
+    ".opdownload", ".downloading", ".unfinished", ".filepart", ".!qb", ".ytdl",
+)
 
 # A new item is moved only once its size stops changing, so a download or an
 # unzip that is still writing is not split from its own folder.
@@ -49,6 +54,7 @@ POLL_SECONDS = 30  # rescan the root this often, in case an event is missed
 
 # Spoken with the macOS `say` command after a new item is moved. Set to "" for silence.
 ANNOUNCEMENT = "Download processed"
+ANNOUNCE_COOLDOWN = 30  # seconds; moves inside this window of the last announcement stay quiet
 
 LOGFILE_PATH = os.path.expanduser("~/Library/Logs/download_date_watcher.log")
 LOGFILE_MAX_BYTES = 1 * 1024 * 1024  # roll over at 1 MiB
@@ -58,7 +64,8 @@ LOG_FORMAT = logging.Formatter("%(asctime)s  %(message)s", datefmt="%Y-%m-%d %H:
 
 log = logging.getLogger(__name__)
 
-_speech_lock = threading.Lock()  # so simultaneous moves don't talk over each other
+_announce_lock = threading.Lock()
+_last_announced = None  # time.monotonic() of the last announcement
 
 
 def configure_logging(log_path=LOGFILE_PATH):
@@ -92,6 +99,54 @@ def is_date_folder_name(name):
 def is_temp_or_hidden(name):
     """Hidden files such as .DS_Store, and browser partial downloads."""
     return name.startswith(".") or name.lower().endswith(TEMP_SUFFIXES)
+
+
+def partial_stems(names):
+    """The lowercased names of in-progress downloads, minus their partial suffix."""
+    stems = []
+    for name in names:
+        lower = name.lower()
+        for suffix in TEMP_SUFFIXES:
+            if lower.endswith(suffix):
+                stems.append(lower[: -len(suffix)])
+                break
+    return stems
+
+
+def is_placeholder(name, size, stems):
+    """True if `name` is the placeholder for one of the partial downloads.
+
+    Firefox leaves an empty file under the final name while the data goes into
+    a partial file. That file is the final name plus ".part" (report.pdf.part),
+    or the final name with a random token inserted: for
+    solidcraft-0.59.0-macos.dmg it wrote solidcraft-0.AxhASs5-.59.0-macos.dmg.part.
+    So an empty file counts as a placeholder when a partial's name is its own
+    name with extra characters inserted somewhere.
+    """
+    name = name.lower()
+    for stem in stems:
+        if stem == name:
+            return True
+        if size != 0 or len(stem) <= len(name):
+            continue
+        common = 0  # length of the shared prefix
+        while common < len(name) and name[common] == stem[common]:
+            common += 1
+        if common < len(name) and stem.endswith(name[common:]):
+            return True
+    return False
+
+
+def has_temp_sibling(path):
+    """True while a partial download that this name is the placeholder for sits beside it."""
+    path = Path(path)
+    try:
+        names = os.listdir(path.parent)
+        st = os.lstat(path)
+    except OSError:
+        return False
+    size = st.st_size if os.path.isfile(path) else -1  # only an empty file can be a fuzzy placeholder
+    return is_placeholder(path.name, size, partial_stems(names))
 
 
 def is_wanted(path):
@@ -176,14 +231,20 @@ def item_date(path):
 
 
 def announce():
-    """Speak ANNOUNCEMENT. A failure here is logged and otherwise ignored."""
+    """Speak ANNOUNCEMENT unless one was spoken in the last ANNOUNCE_COOLDOWN
+    seconds. A failure here is logged and otherwise ignored."""
+    global _last_announced
     if not ANNOUNCEMENT:
         return
-    with _speech_lock:
-        try:
-            subprocess.run(["say", ANNOUNCEMENT], check=True, timeout=30)
-        except (OSError, subprocess.SubprocessError) as e:
-            log.warning("could not announce: %s", e)
+    with _announce_lock:
+        now = time.monotonic()
+        if _last_announced is not None and now - _last_announced < ANNOUNCE_COOLDOWN:
+            return
+        _last_announced = now
+    try:
+        subprocess.run(["say", ANNOUNCEMENT], check=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.warning("could not announce: %s", e)
 
 
 class DownloadDateHandler(FileSystemEventHandler):
@@ -203,6 +264,8 @@ class DownloadDateHandler(FileSystemEventHandler):
         self.root = Path(os.path.abspath(download_dir))
         self._known = set()
         self._lock = threading.Lock()
+        self._flight_lock = threading.Lock()
+        self._in_flight = set()  # paths currently being waited on or moved
         # Everything already loose in the root at startup. main() files these
         # by their Date Added, so items left behind by an outage still get sorted.
         self.startup_items = self.scan()
@@ -219,6 +282,7 @@ class DownloadDateHandler(FileSystemEventHandler):
                 log.warning("could not list %s: %s", self.root, e)
                 return []
 
+            stems = partial_stems(e.name for e in entries)
             settled = set()
             fresh = []
             for entry in entries:
@@ -230,6 +294,13 @@ class DownloadDateHandler(FileSystemEventHandler):
                     ino = entry.inode()
                 except OSError:
                     continue
+                if ino not in self._known and stems:
+                    try:
+                        size = entry.stat(follow_symlinks=False).st_size if entry.is_file(follow_symlinks=False) else -1
+                    except OSError:
+                        continue
+                    if is_placeholder(entry.name, size, stems):
+                        continue  # placeholder for a download still in progress
                 settled.add(ino)
                 if ino not in self._known:
                     fresh.append(Path(entry.path))
@@ -239,6 +310,10 @@ class DownloadDateHandler(FileSystemEventHandler):
     def file_fresh(self, paths, day=None):
         """File each path in its own thread. `day` None means today."""
         for path in paths:
+            with self._flight_lock:
+                if path in self._in_flight:
+                    continue  # already being filed
+                self._in_flight.add(path)
             threading.Thread(target=self._file, args=(path, day), daemon=True).start()
 
     def _file(self, path, day):
@@ -246,6 +321,11 @@ class DownloadDateHandler(FileSystemEventHandler):
             wait_until_stable(path)
             if not os.path.lexists(path):
                 return  # moved or removed while we were waiting
+            if has_temp_sibling(path):
+                # Left in place. When the partial file is renamed to this name,
+                # the finished file shows up as new and is filed then.
+                log.info("waiting  %s, a partial download is still beside it", path)
+                return
             folder = (day or date.today()).strftime(DATE_FORMAT)
             target_dir = self.root / folder
             target_dir.mkdir(exist_ok=True)
@@ -254,8 +334,13 @@ class DownloadDateHandler(FileSystemEventHandler):
             log.info("moved    %s -> %s", path, dest)
             if day is None:  # a live arrival; the startup sweep stays quiet
                 announce()
+        except FileNotFoundError:
+            pass  # moved or removed by something else while we waited
         except OSError as e:
             log.warning("could not move %s: %s", path, e)
+        finally:
+            with self._flight_lock:
+                self._in_flight.discard(path)
 
 
 def main():

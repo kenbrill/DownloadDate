@@ -17,13 +17,16 @@ folder.
 
 - Only the Downloads root is watched. Items already inside a subfolder are never
   touched.
-- Partial downloads (`.crdownload`, `.download`, `.part`, `.partial`, `.tmp`) are
-  skipped. The item is moved once the browser renames it to its final name.
+- Partial downloads (`.crdownload`, `.download`, `.part`, `.partial`, `.tmp`, and a
+  few more listed in `TEMP_SUFFIXES`) are skipped. The item is moved once the
+  browser renames it to its final name. The empty placeholder Firefox leaves
+  under the final name while the data goes into a `.part` file is skipped too,
+  even though the `.part` name has a random token inside it.
 - An item is moved only after its size stops changing, so a download or unzip
   still in progress is not split from its own folder.
 - Hidden files such as `.DS_Store` are left alone.
-- After a new item is moved, the Mac says "Download processed". Items sorted by
-  the startup sweep are not announced.
+- After a new item is moved, the Mac says "Download processed", at most once
+  every 30 seconds. Items sorted by the startup sweep are not announced.
 - If a file with the same name is already in the day's folder, the new one is
   saved as `name (1).ext`, `name (2).ext`, and so on. Nothing is overwritten.
 
@@ -70,10 +73,11 @@ Edit the constants at the top of `download_date_watcher.py`:
 | --- | --- | --- |
 | `DEFAULT_DOWNLOAD_DIR` | `~/Downloads` | Folder watched when no path is given |
 | `DATE_FORMAT` | `%Y-%m-%d %a` | Strftime pattern for day folder names |
-| `TEMP_SUFFIXES` | `.crdownload`, `.download`, `.part`, `.partial`, `.tmp` | Partial-download names that are skipped |
+| `TEMP_SUFFIXES` | `.crdownload`, `.download`, `.part`, `.partial`, `.tmp`, and more | Partial-download names that are skipped |
 | `STABLE_INTERVAL` / `STABLE_CHECKS` | `2` s / `2` | How long an item must hold still before it is moved |
 | `MAX_STABLE_CHECKS` | `150` | Stops waiting after about 5 minutes and moves the item anyway |
 | `ANNOUNCEMENT` | `Download processed` | Spoken with `say` after a move. `""` turns it off |
+| `ANNOUNCE_COOLDOWN` | `30` | Seconds after an announcement during which further moves stay quiet |
 | `LOGFILE_PATH` | `~/Library/Logs/download_date_watcher.log` | Where events are logged |
 
 ## Logs
