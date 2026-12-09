@@ -20,6 +20,7 @@ from pathlib import Path
 from download_date_watcher import (
     DATE_FORMAT,
     DEFAULT_DOWNLOAD_DIR,
+    has_temp_sibling,
     is_date_folder_name,
     is_temp_or_hidden,
     item_date,
@@ -34,8 +35,8 @@ def main():
 
     moves = []
     for entry in sorted(root.iterdir()):
-        if is_temp_or_hidden(entry.name):
-            continue
+        if is_temp_or_hidden(entry.name) or has_temp_sibling(entry):
+            continue  # hidden, partial, or a placeholder for a download in progress
         if entry.is_dir() and is_date_folder_name(entry.name):
             continue  # already a date folder
         folder = item_date(entry).strftime(DATE_FORMAT)
